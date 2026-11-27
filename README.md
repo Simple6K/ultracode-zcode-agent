@@ -39,6 +39,8 @@ zcode plugins install ultracode@simple6k-zcode-plugins
 ```
 
 更新：`zcode plugins update ultracode@simple6k-zcode-plugins`（同版本号不重拷，需卸载重装或等版本号升级）。
+
+发版约定：`marketplace.json` 条目的 `version` 必须与 `.zcode-plugin/plugin.json` 同步。ZCode 判断已安装插件有没有更新，只拿市场条目里的 `version`（或 `source.sha`）与已安装版本比较，不会去仓库读插件版本；条目两者都没有时，已安装的用户刷新市场后永远看不到「更新」。v1 与 v2.0 的条目就缺这个字段，当时只能卸载重装。
 回滚到 v2.0：复制安装的命令取自 `v2.0.0` 标签内的旧 README，步骤与残留清理见设计文档 §6.2。
 
 ### 从本地目录加载（开发与验收）
