@@ -1,74 +1,53 @@
 #!/usr/bin/env node
-// ultracode 插件 · PreToolUse hook（matcher: Agent）
-// 机制级并发上限：统计当前编排会话仍在运行的子代理数，超过上限直接 deny 本次 Agent 调用。
-// 语义：fail-open——任何自身错误（db 缺失/查询失败/输入异常）都放行，绝不因 hook 故障卡死编排。
-// 上限：默认 8；项目可在 <cwd>/.ultracode/max-parallel.txt 写一个数字覆盖。
+// PreToolUse 并发闸门（matcher: Agent）：按台账 reserved 行 + metadata.json 计数，持锁判定。
+// 放行追加 reserved 行并退出 0；超限追加 denied 行、退出 2。自身失效一律退出 0 放行并向协调者提示。
+import { resolveMaxParallel } from "./lib/control-files.mjs";
+import { asObject, runHook, text } from "./lib/hook-io.mjs";
+import { ROW_TYPE, appendRow, readLedger, sessionCwd, sessionFiles } from "./lib/ledger.mjs";
+import { withLock } from "./lib/lock.mjs";
+import { countActive } from "./lib/worker-state.mjs";
 
-import { execFile } from "node:child_process";
-import { homedir } from "node:os";
-import { join } from "node:path";
-import { readFile, stat } from "node:fs/promises";
-import { promisify } from "node:util";
+const NAME = "agent-concurrency-gate.mjs";
 
-const execFileAsync = promisify(execFile);
-const DEFAULT_MAX_PARALLEL = 8;
+await runHook({
+  name: NAME,
+  events: ["PreToolUse"],
+  visible: true,
+  async main({ input, sessionId, ledgerDir, cwd }) {
+    const files = sessionFiles(ledgerDir, sessionId);
+    const toolInput = asObject(input.toolInput ?? input.tool_input);
+    const base = {
+      ts: new Date().toISOString(),
+      sessionId,
+      cwd,
+      toolCallId: text(input.toolCallId, input.tool_use_id) ?? "",
+      turnId: text(input.turnId) ?? null,
+      description: text(toolInput.description)?.slice(0, 200) ?? "",
+      subagent_type: text(toolInput.subagent_type) ?? null,
+    };
 
-async function readStdinJson() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
-}
-
-async function countLiveChildren(sessionId) {
-  // 测试可用 ULTRACODE_DB 覆盖；生产默认读全局会话库
-  const db = process.env.ULTRACODE_DB || join(homedir(), ".zcode", "cli", "db", "db.sqlite");
-  await stat(db); // 不存在则抛错 → fail-open
-  // sqlite3 CLI 无占位符：先做格式白名单，再转义内联
-  if (!/^[A-Za-z0-9_-]+$/.test(sessionId)) return 0;
-  const safe = sessionId.replace(/'/g, "''");
-  const sql = `SELECT COUNT(*) FROM session WHERE parent_id='${safe}' AND task_type='subagent_child' AND last_outcome IS NULL AND time_archived IS NULL`;
-  const { stdout } = await execFileAsync("sqlite3", [db, sql], { timeout: 5000 });
-  const n = Number.parseInt(stdout.trim(), 10);
-  return Number.isFinite(n) ? n : 0;
-}
-
-async function resolveLimit(cwd) {
-  try {
-    const raw = (await readFile(join(cwd, ".ultracode", "max-parallel.txt"), "utf8")).trim();
-    const n = Number.parseInt(raw, 10);
-    if (Number.isFinite(n) && n >= 1) return n;
-  } catch {}
-  return DEFAULT_MAX_PARALLEL;
-}
-
-function deny(message) {
-  process.stdout.write(
-    JSON.stringify({
-      hookSpecificOutput: {
-        hookEventName: "PreToolUse",
-        permissionDecision: "deny",
-        permissionDecisionReason: message,
-      },
-    }),
-  );
-}
-
-try {
-  const input = await readStdinJson();
-  const sessionId = input.sessionId;
-  const live = await countLiveChildren(sessionId);
-  const limit = await resolveLimit(input.cwd || process.cwd());
-  if (live >= limit) {
-    deny(
-      `ultracode 并发上限已满：当前编排会话有 ${live} 个子代理仍在运行（上限 ${limit}）。` +
-        `请等部分子代理返回后再派发，或先用 TaskStop 终止不再需要的子代理。` +
-        `（上限可在 ${join(input.cwd || "", ".ultracode", "max-parallel.txt")} 调整）`,
-    );
-  }
-  // 未超限：无输出 + 退出 0 = 放行
-  process.exit(0);
-} catch {
-  // fail-open：hook 自身故障绝不阻塞编排
-  process.exit(0);
-}
+    // 读台账、算运行数、写行必须在锁内完成，否则同批派发各自读到旧计数。
+    return withLock(files.lock, async () => {
+      const rows = await readLedger(files.ledger);
+      const limit = await resolveMaxParallel({ projectDir: sessionCwd(rows, cwd) });
+      const active = await countActive(rows, files.epoch);
+      const running = active.running + active.reserved;
+      if (running < limit.value) {
+        await appendRow(files.ledger, { type: ROW_TYPE.reserved, ...base });
+        return 0;
+      }
+      await appendRow(files.ledger, {
+        type: ROW_TYPE.denied,
+        ...base,
+        running,
+        limit: limit.value,
+        limitSource: limit.source,
+      });
+      process.stderr.write(
+        `[ultracode-gate] 已有 ${running} 个 worker 在跑（上限 ${limit.value}，取自 ${limit.source}）：` +
+          "等完成通知或降低并发\n",
+      );
+      return 2;
+    });
+  },
+});

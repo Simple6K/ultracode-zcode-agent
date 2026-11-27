@@ -1,42 +1,72 @@
 #!/usr/bin/env node
-// ultracode 插件 · PostToolUse hook（matcher: Agent）
-// 机制级账本：每次 Agent 调用（派发与返回）自动追加到 <cwd>/.ultracode/agent-ledger.jsonl。
-// 这是 hook 写的"机制真账"——编排者漏写任务日志也不丢账；resume 协议可拿它与任务日志对账。
-// 语义：绝不阻塞（PostToolUse 无阻塞语义），自身错误静默放行。
+// PostToolUse / PostToolUseFailure 台账（matcher: Agent）：按会话分键记账，只追加不改写。
+// PostToolUse 记的是启动（async_launched → launched，否则 best_effort）；终态不由这里写，读方现查 metadata.json。
+import { asObject, isTrue, runHook, text } from "./lib/hook-io.mjs";
+import { ROW_TYPE, appendRow, readLedger, sessionFiles } from "./lib/ledger.mjs";
+import { parseDeclaration } from "./lib/worktree.mjs";
 
-import { appendFile, mkdir } from "node:fs/promises";
-import { join } from "node:path";
+const NAME = "agent-ledger.mjs";
+const GATE_MARK = "[ultracode-gate]";
+const MAX_ERROR = 300;
 
-async function readStdinJson() {
-  const chunks = [];
-  for await (const chunk of process.stdin) chunks.push(chunk);
-  const raw = Buffer.concat(chunks).toString("utf8").trim();
-  return raw ? JSON.parse(raw) : {};
-}
+await runHook({
+  name: NAME,
+  events: ["PostToolUse", "PostToolUseFailure"],
+  visible: true,
+  async main({ input, event, sessionId, ledgerDir, cwd }) {
+    const files = sessionFiles(ledgerDir, sessionId);
+    const toolInput = asObject(input.toolInput ?? input.tool_input);
+    const base = {
+      ts: new Date().toISOString(),
+      sessionId,
+      cwd,
+      toolCallId: text(input.toolCallId, input.tool_use_id) ?? "",
+      turnId: text(input.turnId) ?? null,
+      description: text(toolInput.description)?.slice(0, 200) ?? "",
+      subagent_type: text(toolInput.subagent_type) ?? null,
+    };
 
-try {
-  const input = await readStdinJson();
-  const cwd = input.cwd || process.cwd();
-  const toolInput = input.toolInput || {};
-  const resp = input.toolResponse || {};
+    if (event === "PostToolUse") {
+      const response = asObject(input.toolResponse ?? input.tool_response);
+      const row = {
+        type: response.status === "async_launched" ? ROW_TYPE.launched : ROW_TYPE.best_effort,
+        ...base,
+        agentId: text(response.agentId) ?? null,
+        agentType: text(response.agentType) ?? null,
+        childSessionId: text(response.childSessionId) ?? null,
+        outputFile: text(response.outputFile) ?? null,
+        backgroundTaskId: text(response.backgroundTaskId) ?? null,
+      };
+      const declaration = parseDeclaration(toolInput.prompt);
+      if (declaration) row.worktree = declaration;
+      await appendRow(files.ledger, row);
+      return 0;
+    }
 
-  const record = {
-    type: "agent",
-    ts: new Date().toISOString(),
-    sessionId: input.sessionId,
-    callId: String(input.toolCallId ?? ""),
-    agentId: resp.agentId ?? null,
-    status: resp.status ?? "unknown",
-    description: toolInput.description ?? "",
-    background: resp.isAsync === true,
-    outputFile: resp.outputFile ?? null,
-  };
-
-  const dir = join(cwd, ".ultracode");
-  await mkdir(dir, { recursive: true });
-  await appendFile(join(dir, "agent-ledger.jsonl"), JSON.stringify(record) + "\n", "utf8");
-  process.exit(0);
-} catch {
-  // 账本失败不影响编排（任务日志纪律仍在手册层兜底）
-  process.exit(0);
-}
+    const errorMessage = text(input.error) ?? "";
+    const errorDetails = asObject(input.error_details);
+    if (isTrue(input.isInterrupt) || isTrue(input.is_interrupt)) {
+      await appendRow(files.ledger, { type: ROW_TYPE.cancelled, ...base });
+      return 0;
+    }
+    if (errorMessage.includes(GATE_MARK)) {
+      // 兜底：闸门被拒后宿主是否补跑 PostToolUseFailure 未证实，同一 toolCallId 只留一条 denied。
+      const rows = await readLedger(files.ledger);
+      const alreadyDenied = rows.some((row) => row.type === ROW_TYPE.denied && row.toolCallId === base.toolCallId);
+      if (alreadyDenied) return 0;
+      await appendRow(files.ledger, {
+        type: ROW_TYPE.denied,
+        ...base,
+        error: errorMessage.slice(0, MAX_ERROR),
+      });
+      return 0;
+    }
+    await appendRow(files.ledger, {
+      type: ROW_TYPE.launch_failed,
+      ...base,
+      errorType: text(errorDetails.type) ?? null,
+      error: errorMessage.slice(0, MAX_ERROR),
+    });
+    return 0;
+  },
+});

@@ -6,7 +6,7 @@
     {
       "name": "ultracode",
       "source": { "source": "github", "repo": "Simple6K/ultracode-zcode-agent" },
-      "description": "多代理编排模式（移植自 claude-code /ultracode）：Agent 引擎、worktree 并行写、journal 断点续跑、对抗复核等质量模式、大型只读审计自动路由动态工作流。"
+      "description": "多代理编排模式（coordinator 版，移植自 claude-code /ultracode）：主会话做协调者，派发后台 worker 子代理，读完成通知、综合与合并；并行写才建 worktree；附四个 hook 护栏：并发闸门、台账、收尾对账、会话纪元。"
     }
   ]
 }

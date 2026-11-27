@@ -1,23 +1,37 @@
 # ultracode-zcode-agent
 
-把 claude-code 的 `/ultracode`（多代理编排模式）移植到 **ZCode 官方客户端**，v2.0 起运行在官方自带的 **dwf 动态工作流引擎**（CreateWorkflow）上。零宿主改动，编排、并发、记账、恢复全部由引擎承担。
+把 claude-code 的 `/ultracode`（多代理编排模式）移植到 **ZCode 桌面端**（v4.0.0 起）。v3.0 是 **coordinator 版**：主会话做协调者，派发后台 Agent 子代理 worker，读完成通知、综合、合并。无脚本、无编译、无确认窗；零宿主改动，不含自研服务进程。
 
-> 设计权威依据：[docs/design/0001-ultracode-dwf引擎版设计方案.md](docs/design/0001-ultracode-dwf引擎版设计方案.md)（v2.0，dwf 引擎版）。
-> v1.x（Agent 提示词编排路线）方案见 [docs/设计方案-ultracode-Agent引擎版.md](docs/设计方案-ultracode-Agent引擎版.md)（已标 superseded，保留为 v1.x 插件的权威描述与实测记录）。
+> 设计权威依据：[docs/design/0003-ultracode-coordinator版设计方案-v3.md](docs/design/0003-ultracode-coordinator版设计方案-v3.md)；验收协议：[docs/design/0004-桌面实测与验收协议-v3.md](docs/design/0004-桌面实测与验收协议-v3.md)。
+> v1.x 与 v2.0 的旧设计文档已标 superseded，只作历史记录保留（`docs/design/0001`、`0002` 与 `docs/设计方案-ultracode-Agent引擎版.md`）。旧版的工作流脚本路径在 v3.0 已彻底删除。
 
 ## 形态
 
-与 ccb /ultracode 同构：**1 个知识型技能 + 1 个薄斜杠命令**。技能是纯知识注入的编排手册（判断层 + 模式骨架），工具参考指回官方 `dynamic-workflows` 技能，不自研任何运行时代码、不自维护 API 表。
+与 ccb /ultracode 的 coordinator 模式同构：**1 个技能 + 1 个命令 + 1 个 agent + 4 个 hook**。技能是纯知识的协调者手册，不自研运行时代码、不自维护 API 表。
 
 | 文件 | 作用 |
 |---|---|
-| `skills/ultracode/SKILL.md` | 编排手册：门控、技能门前置（官方 428 门）、路由判断、脚本范式十铁律、五个骨架模式（map-reduce / 评审-修复循环 / 多路对抗验证 / 并行 worktree 写入 / 审计组合管线）、汇报契约、运行中回路（确认窗/escalation/留白）、失败与恢复 |
-| `commands/ultracode.md` | `/ultracode` 入口：`skills:` 自动挂载手册 + `$ARGUMENTS` 注入任务 |
-| `hooks/*.mjs` | v1.x 遗留（Agent 通道并发闸门 + 机制账本），仅向后兼容，与 dwf 主路径无关 |
+| `skills/ultracode/SKILL.md` | 协调者手册（唯一知识载荷）：门控、协调者职责与工具、派发与并发纪律、任务书规范、阶段与验证、续接·停止·纠偏、worktree 协议、质量模式、规模纪律、汇报、恢复与护栏 |
+| `commands/ultracode.md` | `/ultracode` 入口：`skills: ultracode` 挂载手册 + `$ARGUMENTS` 注入任务；开头的 shell 步骤输出本会话台账文件路径（主会话的 Bash 环境里没有 `ZCODE_PLUGIN_DATA`） |
+| `agents/worker.md` | worker 定义，调用名 `ultracode:worker`：正文即子代理系统提示词（准则、任务书优先级、worktree 纪律、上行通道、最终报告契约） |
+| `hooks/*.mjs` | 主会话护栏，见下表 |
+
+### hook 职责
+
+四个 hook 只在主会话触发（worker 会话内没有插件 hook），全部 fail-open：脚本自身出错时放行，stderr 留日志，工具类 hook 另向协调者提示护栏未生效。
+
+| 脚本 | 事件 | 职责 |
+|---|---|---|
+| `hooks/agent-concurrency-gate.mjs` | PreToolUse（matcher `Agent`） | 并发闸门：持锁按台账与 worker 运行态计运行数，未超限写 reserved 行放行，超限退出 2 拒绝并自写 denied 行 |
+| `hooks/agent-ledger.mjs` | PostToolUse、PostToolUseFailure（matcher `Agent`） | 台账：按会话分键记 launched / best_effort / cancelled / launch_failed 行、被拒时兜底的 denied 行，及任务书里的 worktree 声明，只追加不改写 |
+| `hooks/stop-reconcile.mjs` | Stop（无 matcher） | 收尾对账：回合结束时对账未处理的 worktree，有则 block 一次并说明处理方式；看到分支已合并时追加 reconciled 行 |
+| `hooks/session-epoch.mjs` | SessionStart（无 matcher） | 会话纪元：会话启动或恢复时写纪元文件，早于纪元仍显示运行中的 worker 视为已死 |
+
+`hooks/lib/` 是 hook 的共用库，不是 hook 条目。运行期数据（台账、锁、纪元、并发上限文件、worktree）不随插件分发，位置见设计文档 §3.2。
+
+本地测试（零依赖）：在仓库根执行 `node --test tests/hooks/*.test.mjs`，覆盖四个 hook 与闸门的文件锁。
 
 ## 安装
-
-**方式一：插件市场（推荐，支持一条命令更新）**
 
 ```bash
 zcode plugins marketplace add Simple6K/ultracode-zcode-agent
@@ -25,40 +39,55 @@ zcode plugins install ultracode@simple6k-zcode-plugins
 ```
 
 更新：`zcode plugins update ultracode@simple6k-zcode-plugins`（同版本号不重拷，需卸载重装或等版本号升级）。
-注意插件技能带命名空间前缀（`ultracode:ultracode`），命令 frontmatter 引用规则以实测为准（列入桌面校准项）。
+回滚到 v2.0：复制安装的命令取自 `v2.0.0` 标签内的旧 README，步骤与残留清理见设计文档 §6.2。
 
-**方式二：直接复制（手工全局安装）**
+### 从本地目录加载（开发与验收）
 
-```bash
-mkdir -p ~/.zcode/skills/ultracode ~/.zcode/commands
-cp skills/ultracode/SKILL.md ~/.zcode/skills/ultracode/SKILL.md
-cp commands/ultracode.md ~/.zcode/commands/ultracode.md
+验收尚未发布或未提交的版本时，让 ZCode 直接加载仓库目录，不要从市场安装。在用户配置文件（本机为 `~/.zcode/cli/config.json`）的 `plugins` 段里加 `dirs`，指向仓库根目录，即含 `.zcode-plugin/plugin.json` 的那一级。用户级目录插件默认启用（`enabledPlugins` 没有把它设为 `false` 时），不需要项目信任。下面只列出要改的两个键，`enabledPlugins` 里其余条目保留：
+
+```json
+{
+  "plugins": {
+    "dirs": ["/path/to/ultracode-zcode-agent"],
+    "enabledPlugins": { "ultracode@simple6k-zcode-plugins": false }
+  }
+}
 ```
+
+从市场安装过同名插件时建议把它停掉（如上）：两份插件同名，技能与命令会重名，具体表现尚未实测。改完重启 ZCode 或新开会话。
 
 重启 ZCode 客户端（或新开会话）生效。验证：
 
 ```bash
-zcode commands list --json   # 应看到 ultracode 且 skills 非空
-zcode skills list --json     # 应看到 ultracode（scope: user），描述含"dwf 引擎版"
+zcode plugins validate .            # 开发期本地校验清单：应输出 Plugin manifest is valid
+zcode plugins list --json           # 已安装条目：version 3.0.0，hookDetails 5 条，diagnostics 为空（尤其无 plugin_hook_unsupported_event / plugin_manifest_invalid）
+zcode commands list --json          # 应看到 ultracode 且 skills 非空
+zcode skills list --json            # 应看到 ultracode:ultracode，描述含「协调者手册」
 ```
+
+桌面端再确认两件事：Agent 工具的类型目录里有 `ultracode:worker`；敲 `/ultracode` 后手册全文进入上下文。这两项与清单 loader 对五个 hook 条目的接受情况属验收协议的 C-7、C-8、C-17，尚未实测。
 
 ## 使用
 
-- `/ultracode <任务>`（或消息含 ultracode、原话要求多代理编排）进入编排模式；
-- 模型现场写 dwf 脚本（typed ask 结构化输出、逐项容错），经确认窗启动 run，引擎自主推进；
-- 子代理结果全文只落引擎 journal，主模型只收小结构汇报（上下文卫生由引擎机制保证）；
-- 大任务 = 多个 run 跨轮接力（子代理嵌套工作流被引擎结构性禁止）；
-- 中断续跑：resume（字节同一脚本）或 amend（改脚本、已结算工作零 token 沿用）。
+- `/ultracode <任务>`（或消息含 ultracode、原话要求多代理编排）进入编排模式，本会话此后视为常驻授权；
+- 协调者先内联侦察、写任务书。写任务派发前先说明「改哪些文件、拆几个 worker、是否需要 worktree」，同意后再派；只读调研不必先问；
+- worker 是后台 Agent 子代理 `ultracode:worker`，派发立即返回；完成通知逐条到达，每条到达即综合，不编造结果、不重复在跑 worker 的工作；
+- 同一时刻有两个以上写 worker 在跑才各自建 worktree（`<工作目录>/.zcode/u-worktrees/wt-<id>`，各自分支提交）；主会话合并前逐个 diff 交用户裁决。单个写 worker 或按文件集串行时不建；
+- 中途可停可改：SendMessage 续接或纠偏，TaskStop 停止；用户自己停掉的 worker 不自行重派；
+- 缺省并行 3–4，预计超过 12 个 worker 先报价；并发硬上限缺省 8，由项目文件 `.zcode/u-max-parallel.txt` 或全局 `~/.zcode/u-max-parallel.txt` 覆盖。
 
 ## 验收状态
 
-- v1.x 桌面验收（2026-11-06，ZCode.app 3.17.2）：安装/门控/并行/worktree/恢复/复合链路全部通过（记录见旧设计文档）。
-- **v2.0 桌面验收（2026-11-07，ZCode.app 3.17.2）**：D-a facade 契约 PASS、D-b 存档机制可用（裁决：一次性编排不存档）、D-c/U'1 worktree 硬需求 PASS（含部分合并路径）、D-e 确认窗合格、D-f1 技能门降级兜底、U'2 评审-修复循环 PASS、U'3 中断恢复 PASS（journal 重放零重算）、U'4 汇报契约 PASS、U'6 组合编排 PASS（**单 run 形态**；协议原定的跨轮接力路径未触发，保留为后备）。**未决项**：U'5 闸门关闭态不可本地复现（BLOCKED，机制已查明为服务端灰度+用户选择 sticky，一票否决已经用户裁决以机制分析结案解除）；D-f2 files.read 上限未执行（低优先）；D-f3 插件模式命令挂载待发版后补测。详见设计文档 §8 记录表。
-- 已知体验代价：前置开销 2-6 分钟/次（官方技能加载 + 现场写脚本），小任务按手册 §3 不起 run 规避。
+- **v3.0 尚未做桌面验收，待按 0004 执行**（C 系列桌面校准 18 项先于 V 系列 32 项）。
+- 历史版本：v1.x 与 v2.0 的桌面验收记录见各自的 superseded 文档，不代表 v3.0 的行为。
 
 ## 已知边界
 
-- 子代理不能嵌套工作流（引擎双重禁止）——大任务拆多 run 组合；
-- dwf 无原生 worktree 隔离：并行写靠骨架模式（actor 经 Bash 自建 worktree + 主代理裁决合并），与 v1.x 持平；
-- CreateWorkflow 有技能门（需先加载官方 dynamic-workflows 技能）与每次 run 的确认窗；
-- 不做 budget（用户裁定不需要）。
+- **隔离是纪律级**：worker 会话内没有插件 hook，创建 worktree 后是否真在该目录工作、失败后是否退回主目录，引擎不强制；靠 worker 定义、任务书声明块与 Stop 事后核对兜底；
+- **手册随压缩流失**：手册是工具结果而非系统提示词，编排中途看不到手册时需重新加载 `ultracode:ultracode`；
+- **worker 回合上限未证实**：`maxTurns` 是否生效待校准（0004 C-2），被截断时拆小任务并续接；
+- **闸门常开**：插件拿不到「本会话已开启编排」的信号，任何会话的 Agent 调用都按上限计数；多个会话各自计数，无跨会话总上限；
+- **worktree 在项目目录内**：`.zcode/u-worktrees/` 会出现在 git status，首次建之前征得同意后写进 `.gitignore`；每个 worktree 需重装依赖；合并前不要在该仓库执行 `git clean -fdx`；
+- **续接不自动回 worktree**：续接消息开头须重申 enter 声明块；
+- **无确定性恢复**：没有 journal，改方案后已完成的 worker 工作不能零成本沿用，台账只是事后审计来源；
+- **能力降级**：无进度面板、无 token budget、worker 不能嵌套派子代理；完整降级清单见设计文档 §2 与 §6.1。

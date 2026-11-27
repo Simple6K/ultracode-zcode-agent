@@ -1,7 +1,7 @@
 {
   "name": "ultracode",
-  "version": "2.0.0",
-  "description": "多代理编排模式（dwf 引擎版，移植自 claude-code /ultracode）：把任务翻译成动态工作流脚本，引擎自主执行——typed ask 结构化输出、对抗验证质量模式、actor-Bash 并行 worktree 写入、resume/amend 断点续跑。附 v1.x Agent 通道 hooks 遗留兼容。",
+  "version": "3.0.0",
+  "description": "多代理编排模式（coordinator 版，移植自 claude-code /ultracode）：主会话做协调者，派发后台 Agent 子代理 worker，读完成通知、综合与合并；并行写才建 worktree。附四个 hook 护栏：并发闸门、台账、收尾对账、会话纪元。",
   "author": {
     "name": "Simple6K"
   },
@@ -11,7 +11,8 @@
     "multi-agent",
     "orchestration",
     "ultracode",
-    "workflow"
+    "coordinator",
+    "subagent"
   ],
   "skills": "skills",
   "commands": "commands",
@@ -24,7 +25,6 @@
             "type": "command",
             "command": "node \"${ZCODE_PLUGIN_ROOT}/hooks/agent-concurrency-gate.mjs\"",
             "timeout": 10,
-            "onError": "allow",
             "statusMessage": "ultracode 并发闸门"
           }
         ]
@@ -38,7 +38,44 @@
             "type": "command",
             "command": "node \"${ZCODE_PLUGIN_ROOT}/hooks/agent-ledger.mjs\"",
             "timeout": 10,
-            "statusMessage": "ultracode 机制账本"
+            "statusMessage": "ultracode 台账"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Agent",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${ZCODE_PLUGIN_ROOT}/hooks/agent-ledger.mjs\"",
+            "timeout": 10,
+            "statusMessage": "ultracode 台账"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${ZCODE_PLUGIN_ROOT}/hooks/stop-reconcile.mjs\"",
+            "timeout": 20,
+            "statusMessage": "ultracode 收尾对账"
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node \"${ZCODE_PLUGIN_ROOT}/hooks/session-epoch.mjs\"",
+            "timeout": 5,
+            "statusMessage": "ultracode 会话纪元"
           }
         ]
       }

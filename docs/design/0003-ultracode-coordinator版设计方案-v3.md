@@ -2,7 +2,7 @@
 
 > 产出日期：2026-11-25，11-26 修订。评审与审查：2026-11-25 三视角对抗评审（ccb 保真度 / ZCode 可行性 / 裁决与自洽性）26 条，修入 23 条；2026-11-26 架构审查（设计文档与宿主机制）7 项，全部处理，见 §1.4 S7–S9、§1.5、§1.6 与 §3.7。
 > **supersedes**：`0001-ultracode-dwf引擎版设计方案.md`（v2.0）与 `0002-桌面实测与验收协议-v2.md`；本文是同名基线稿的完整替代。验收协议拆分至 `0004-桌面实测与验收协议-v3.md`（C 系列桌面校准 + V 系列功能验收）。
-> 状态：**待用户评审，未实施**。评审通过前不改插件代码。
+> 状态：已实施，提交在分支 feat/v3.0-coordinator；自动化测试与独立验证已通过，**尚未做 0004 的桌面验收**。验收通过前不合并到 main。
 > 事实来源标注：【码】= ZCode 源码一手证据（v4.0.0，commit a4b44451）；【ccb】= claude-code 仓库（commit d2a2805b）；【待测】= 源码或设计文档推断，未在桌面实测。
 > 路径缩写：**ZP** = `apps/zcode-cli/packages/`；**ZD** = `apps/zcode-cli/docs/design/v2/tool/07-subagent.md`；**ZR** = `apps/zcode-cli/docs/design/v2/rewind-compact.md`；**C** = claude-code 仓库根；**U** = 插件仓库根。
 > 裁决 D1–D5 见 §1.3；矩阵行号 A1…D8 是能力编号，与裁决编号无关。
@@ -55,7 +55,7 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 | — | 不纳入：extension 面板、session-control 路线、token budget | — |
 | — | 用户偏好：派发写任务前先对齐方案，中途可停可改；嵌套被引擎结构性禁止，双方接受 | 手册 §派发与并发、§续接·停止·纠偏 |
 
-### 1.4 补充裁决（用户 2026-11-25、11-26 裁决）
+### 1.4 补充裁决（用户 2026-11-25 至 11-27 裁决）
 
 「工作目录」指协调者会话所在的项目目录，不是插件仓库。
 
@@ -70,6 +70,8 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 | S7 | 闸门的并发竞态 | 加文件锁：同批并发派发时，闸门在锁内完成读台账、计数、写行；等锁有上限，过期锁用原子改名回收。备选的「预留改成原子创建文件」更简单、不需要锁，用户选了判定精确的做法 | §3.7 H1 |
 | S8 | 崩溃后的死 worker | 增加第四个 hook：SessionStart 记纪元；早于纪元且仍显示运行中的 worker 视为已死 | §3.7 H0、H4 |
 | S9 | 架构审查的其余五项 | 全部采纳：护栏失效对协调者可见、坏文件按未知处理、对账 hook 的路径边界校验、台账行类型表与版本号、量化约束与决策代价与宿主契约三张清单 | §1.5、§1.6、§3.7；宿主契约表在 0004 |
+| S10 | 收尾对账的退出条件 | 只看真正在跑的 worker，不再把「120 秒内的 reserved 行」当作还有 worker 在启动。派发被权限弹窗拒绝时宿主不触发失败事件，reserved 行会留成孤儿，原条件会让对账在此后 120 秒内每次静默跳过。正在启动的 worker 不受影响，reserved 行不带 worktree 声明 | §3.7 H3 |
+| S11 | reconciled 行由谁写 | 保持现状：对账观察到合并证据时自动写；没有证据的情况（压缩合并、疑似回退主目录、拒绝合并后删分支）由用户确认后写进暂缓清单。不为协调者增加写台账的路径 | §3.6、§3.7 H3 |
 
 ### 1.5 量化约束与假设
 
@@ -80,7 +82,7 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 | 回流体量 | worker 最终报告不超过 30 行；完成通知单条不超过 120000 字符 | 【码】ZP`core/src/runtime-task/notification.ts:18` |
 | 主会话上下文占用 | 每次派发回执约 0.3 KB，每份报告约 1.5 KB，12 个 worker 一轮约 20–30 KB（估算） | 量级估算：远小于上下文窗口，瓶颈是协调者的综合质量而不是容量（推断） |
 | 时限 | 预留 120 秒过期；hook 超时 10 秒（对账 20 秒）；等锁最多 2 秒；无进展 15 分钟首报、最长 4 小时；TaskOutput 阻塞最长 10 分钟 | 【码】ZP`core/src/subagent/background-stall.ts:1-24`；`contracts/src/tools/task-output.ts:29` |
-| 手册体量 | 正文不超过 350 行；description 与 when_to_use 合计不超过 250 字符 | 【码】ZP`core/src/context/sections/skills.ts:8,34-46` |
+| 手册体量 | 正文目标 350 行以内（v3.0 实测 356 行，超出部分来自评审要求的补充）；description 与 when_to_use 合计不超过 250 字符 | 【码】ZP`core/src/context/sections/skills.ts:8,34-46` |
 | 台账一致性 | 最终一致的追加日志：单行追加，读方丢弃损坏行 | §3.7 H0 |
 | 运行态一致性 | 弱一致读：以 `metadata.json` 为准；宿主非原子写，崩溃后停在 running | 【码】ZP`core/src/subagent/runner.ts:2626-2629,2939` |
 | 护栏可用性 | 四个 hook 全部 fail-open，护栏失效不阻塞编排，失效时向协调者提示 | §3.7 H0 |
@@ -188,13 +190,15 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 | 文件 | 变更 | 职责 |
 |---|---|---|
 | `.zcode-plugin/plugin.json` | 改 | 版本 3.0.0；描述与关键字改写；hooks 增加 PostToolUseFailure（matcher `Agent`，指向 agent-ledger）与 Stop（无 matcher，指向 stop-reconcile）与 SessionStart（无 matcher，指向 session-epoch）；`onError` 省略（缺省 allow【码】ZP`contracts/src/hooks/index.ts:30-33`）。无需 `agents` 键，默认目录自动枚举 |
-| `commands/ultracode.md` | 改写 | 薄入口：`skills: ultracode` 内联写法 + `$ARGUMENTS`；删除 dwf 措辞与技能门 |
+| `commands/ultracode.md` | 改写 | 薄入口：`skills: ultracode` 内联写法 + `$ARGUMENTS`；删除 dwf 措辞与技能门。另含一个 ```` ```! ```` shell 步骤，输出本会话台账文件路径：主会话的 Bash 环境没有 `ZCODE_PLUGIN_DATA`【码】ZP`core/src/tool/handlers/bash.ts:512-520`，命令模板会把插件变量换成真实值再交给模型执行【码】`contracts/src/commands/index.ts:129-139`；桌面确认【待测】 |
 | `skills/ultracode/SKILL.md` | 重写 | 协调者手册，唯一知识载荷（§3.4） |
 | `agents/worker.md` | 新增 | worker 定义（§3.5） |
 | `hooks/agent-concurrency-gate.mjs` | 改 | PreToolUse 并发闸门，计数源由 sqlite 改为台账 + metadata.json；持锁判定；放行写 reserved 行，拒绝自写 denied 行 |
 | `hooks/agent-ledger.mjs` | 改 | PostToolUse + PostToolUseFailure 记账，按会话分键，记 worktree 声明 |
 | `hooks/stop-reconcile.mjs` | 新增 | Stop 时对账未处理的 worktree |
 | `hooks/session-epoch.mjs` | 新增 | SessionStart 时写纪元文件（§3.7 H4） |
+| `hooks/lib/*.mjs` | 新增 | hook 共用库，不是 hook 条目：`hook-io`（stdin 与 fail-open 外壳）、`ledger`（台账读写）、`lock`（闸门文件锁）、`control-files`（并发上限与暂缓清单）、`worker-state`（运行中判定）、`worktree`（声明块解析与边界校验）、`git`（只读 git 调用） |
+| `tests/hooks/*.test.mjs` | 新增 | 四个 hook 与文件锁的测试，零依赖；仓库根执行 `node --test tests/hooks/*.test.mjs` |
 | `README.md`、`marketplace.json` | 重写 / 改 | 形态、安装、使用、已知边界；marketplace 第 9 行描述；README 删除「方式二」（§1.4 S5） |
 | `docs/design/0001`、`0002`、`docs/设计方案-ultracode-Agent引擎版.md` | 标 superseded | 头部加指向本文的 superseded by，互链，不删除 |
 
@@ -209,7 +213,7 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 | `<工作目录>/.zcode/u-worktrees/wt-<id>` | worker（git worktree add） | 并行写的隔离目录 | 合并或用户确认删除后清理（§1.4 S2、S3） |
 | `${TMPDIR:-/tmp}/ultracode/<会话标识>/scratch/` | 协调者建、worker 写 | 跨 worker 汇总的中间结果 | 会话内 |
 
-台账行带 `cwd`。控制文件按台账行的 cwd（或 `git rev-parse --show-toplevel`）定位，不用 hook 输入的 cwd——它是会话当前目录，Bash `cd` 后会变。台账不存 prompt 全文，只存 description 与解析出的声明。
+台账行带 `cwd`。控制文件按台账行的 cwd（或 `git rev-parse --show-toplevel`）定位，不用 hook 输入的 cwd——它是会话当前目录，Bash `cd` 后会变。台账不存 prompt 全文，只存 description 与解析出的声明。台账里有多行 cwd 时取最早一行记的 cwd，没有行时回落到 hook 输入的 cwd；每条 worktree 声明的边界校验用该声明所在行自己的 cwd。
 
 ### 3.3 数据流
 
@@ -226,9 +230,9 @@ v2.0 的两个痛点在引擎侧无解：每次 CreateWorkflow / AmendWorkflow /
 
 ### 3.4 手册结构（`skills/ultracode/SKILL.md`）
 
-- frontmatter 只写 `name` / `description` / `when_to_use`；description 与 when_to_use 合计不超过 250 字符（列表行是两者拼接后截断，【码】ZP`core/src/context/sections/skills.ts:8,34-46`）。正文目标 350 行以内，ccb 的两段示例会话压成一段。
+- frontmatter 只写 `name` / `description` / `when_to_use`；description 与 when_to_use 合计不超过 250 字符（列表行是两者拼接后截断，【码】ZP`core/src/context/sections/skills.ts:8,34-46`）。正文目标 350 行以内（v3.0 为 356 行），ccb 的两段示例会话压成一段。
 - 正文开头三句：(1) 本手册优先级高于通用习惯，与用户当轮指令冲突时以用户为准；(2) 仅在门控通过时适用；(3) 发现自己处于编排中途却看不到本手册时，先重新加载 `ultracode:ultracode` 再继续。
-- 示例与好坏例译成中文并保留原意；协调者可用的工具为 Agent / SendMessage / TaskStop / TaskOutput（受限），`SendMessage` 的 `to` 只收 agentId【码】ZD:685。
+- 示例与好坏例译成中文并保留原意，但示例会话按 v3.0 的规则改写：写任务先与用户对齐，没有 worktree 的改动留在工作区不提交（ccb 原例的「合适就提交」与 D7 冲突）；协调者可用的工具为 Agent / SendMessage / TaskStop / TaskOutput（受限），`SendMessage` 的 `to` 只收 agentId【码】ZD:685。
 
 | 章 | 要点 | 来源 |
 |---|---|---|
@@ -286,7 +290,7 @@ maxTurns: 50
 任务书开头有 [ultracode:worktree] 块（mode / dir / branch / base）时：
 1. mode: create —— 第一步执行 git worktree add -b <branch> <dir> <base>。创建失败立即停止，报告写明命令与报错，并声明未改动任何文件；不得改在主目录继续，也不得换路径自行创建。
 2. mode: enter —— 不执行 add。先 git -C <dir> rev-parse --abbrev-ref HEAD 校验等于 <branch>，通过后继续；目录不存在或 HEAD 不在 branch 上则停止，报告区分「进入失败」与「创建失败」。续接、补提交、冲突解决、验证任务用 enter。
-3. 之后所有操作都在 dir 内：Edit / Write 只用 dir 下的绝对路径，shell 用 git -C <dir> 或先 cd <dir>。
+3. 之后所有操作都在 dir 内：Edit / Write 只用 dir 下的绝对路径，shell 用 git -C <dir> 或先 cd <dir>。任务书指定的产出文件（如 scratch 结果）除外。
 4. 新 worktree 没有已安装的依赖：任务书给了安装命令就先执行；装不了则继续做不依赖它的部分，并在报告里说明哪些测试没跑。
 5. 任务书注明只验证时（mode: enter）：在 dir 内跑测试与类型检查，不 Edit、不 Write、不提交，报告写明跑过的命令与结果。
 6. 完成后在 branch 上提交，不合并、不 push、不开 PR，任务书写明才做。
@@ -323,7 +327,7 @@ maxTurns: 50
 | 创建与起点 | worker 执行 `git worktree add -b <branch> <dir> <base>`。与 ccb 的差异：ccb 用 `-B` 复位孤儿分支并复用已存在的 worktree【ccb】`src/utils/worktree.ts:232-255,326-328`；v3.0 用 `-b`，同名即失败。协调者派发前用 `git branch --list <branch>` 与 `git worktree list --porcelain` 检查孤儿分支（目录已删、分支仍在），命中则征得用户同意清理后再派发，不让 worker 自行处理。起点是派发时 HEAD，不 fetch、不换基 |
 | 依赖与配置 | 协调者派发前 `git status --porcelain`，在任务书列出需复制的文件名与依赖安装命令；文件内容与敏感配置不进任务书。需要带入的未提交改动先请用户提交或暂存 |
 | 失败语义 | create 失败或 enter 校验失败即停，不执行任何 Edit / Write，报告区分两种失败。协调者告知用户原因，不自行改派到主目录。创建成功但依赖安装失败不算创建失败，报告标未验证 |
-| 合并征询 | 每收到一条带声明的通知就处理这一条，四步：(1) 合并前验证——`status --porcelain` 非空则让原 worker（enter 块续接）补提交，再续接原 worker 自测或新起验证 worker（enter 块）在该分支上验证；(2) 给出提交列表与 `git diff --stat <base>..<branch>` 摘要；(3) 用户裁决；(4) 同意后在主目录 `git merge <branch>`。验证未通过先不征询合并。主目录有重叠未提交改动被拒时不替用户 stash |
+| 合并征询 | 每收到一条带声明的通知就处理这一条，四步：(1) 合并前验证——`status --porcelain` 非空则让原 worker（enter 块续接）补提交，再续接原 worker 自测或新起验证 worker（enter 块）在该分支上验证（目录已不存在时跳过验证，提交列表直接交用户裁决）；(2) 给出提交列表与 `git diff --stat <base>..<branch>` 摘要；(3) 用户裁决；(4) 同意后在主目录 `git merge <branch>`。验证未通过先不征询合并。主目录有重叠未提交改动被拒时不替用户 stash |
 | 冲突 | `git merge --abort` 恢复主目录，列冲突文件与两侧意图交用户；需要时派一个 worker（enter 块）在该分支上合并主干、解决冲突，再重新征询。已合并的前序分支不回滚，除非用户要求 |
 | 清理 | 已合并或零提交且干净：`git worktree remove <dir>` + `git branch -d <branch>`，报一句。用户拒绝合并：经确认后清理，必要时 `git branch -D`（不受守卫【码】ZP`core/src/tool/handlers/guarded/git.ts:52-86`，守卫表只有 reset / clean / push / checkout / restore / stash / worktree）。remove 被拒不加 `--force`【码】同上，报给用户手工处理 |
 | 范围 | 不使用、不清理 ZCode 界面入口建的 worktree；对账只看台账里声明过的路径 |
@@ -342,7 +346,7 @@ maxTurns: 50
 
 - 挂载：PreToolUse，matcher `Agent`（Task 为别名【码】ZP`core/src/tool/compat.ts:6-10`）；输入 toolName / toolInput / toolCallId / cwd / sessionId / turnId【码】`contracts/src/hooks/index.ts:81`；清单 `timeout: 10`。
 - 上限取第一个存在且合法的值，顺序为项目文件 → 全局文件 → 内置缺省 8。项目文件是台账行 cwd 下的 `.zcode/u-max-parallel.txt`（定位规则见 §3.2），全局文件是用户主目录下的 `.zcode/u-max-parallel.txt`。某一层文件存在但内容非法时跳过该层，并在 stderr 记一行。闸门常开：对任何会话的 Agent 调用都计数，按会话各自计，与 v1/v2 一致。
-- 互斥：同一条消息里的多个 Agent 调用并发执行，各自的闸门进程同时运行【码】ZP`core/src/tool/handlers/agent.ts:307`；`core/src/tool/executor/batch-runner.ts:30-41`；`impl.ts:106`（同组并发，每组最多 10 个）。「读台账、算运行数、追加 reserved 或 denied 行」必须在锁内完成，否则同批派发各自读到旧计数，上限会被突破。锁是台账目录下的 `<session_id>.lock`：独占创建，内容写 pid、创建时间与随机令牌。每 50 毫秒重试、最多等 2 秒。修改时间早于 15 秒的锁视为无主（大于本 hook 的 10 秒超时），用「原子改名到唯一名字再删除」回收，只有一个等待者能成功，回收后重新竞争而不直接持有。释放时比对令牌再删，避免删掉别人的锁。等锁超时则不计数直接放行，并按 H0 提示失效。
+- 互斥：同一条消息里的多个 Agent 调用并发执行，各自的闸门进程同时运行【码】ZP`core/src/tool/handlers/agent.ts:307`；`core/src/tool/executor/batch-runner.ts:30-41`；`impl.ts:106`（同组并发，每组最多 10 个）。「读台账、算运行数、追加 reserved 或 denied 行」必须在锁内完成，否则同批派发各自读到旧计数，上限会被突破。锁是台账目录下的 `<session_id>.lock`：独占创建，内容写 pid、创建时间与随机令牌。每 50 毫秒重试、最多等 2 秒。修改时间早于 15 秒的锁视为无主（大于本 hook 的 10 秒超时），用「原子改名到唯一名字再删除」回收，只有一个等待者能成功，回收后重新竞争而不直接持有。回收权本身也要独占：等待者先独占创建 `<session_id>.lock.reap` 保护目录，拿到后才在保护下重新确认锁仍过期并改名；拿不到的继续轮询。否则两个等待者各自看到过期锁，后者会把前者刚拿到的新锁删走，两人同时进入临界区（宿主超时先 SIGTERM，Node 默认立即退出、`finally` 不运行，闸门撞过一次超时就会留下过期锁）。保护目录停留超过 2 秒视为回收者已死，由等待者用同样的改名方式回收。释放时比对令牌再删，避免删掉别人的锁。等锁超时则不计数直接放行，并按 H0 提示失效。
 - 计数：运行数 = 台账中「不存在同 toolCallId 后续行（launched / best_effort / denied / cancelled / launch_failed 任一）」的 reserved 行，加上按 agentId 去重后按「运行中判定」（H0）仍为运行中的 launched 行；reserved 超 120 秒且无后续行则剔除。
 - 判定顺序：(1) 解析失败或非 PreToolUse 则退出 0；(2) 读上限；(3) 取锁；(4) 算运行数 N；(5) N 小于上限则追加 reserved 行，释放锁，退出 0；(6) 否则追加 denied 行（记 sessionId / cwd / toolCallId / turnId / description / subagent_type / 命中的上限），释放锁，退出 2。denied 行由闸门自写：PreToolUse deny 在 call-runner 进入 try 之前提前返回【码】`core/src/tool/executor/call-runner.ts:448-488`，外层是否补跑 PostToolUseFailure 未证实，台账不得依赖该路径。
 - 输出：拒绝时 stderr 以 `[ultracode-gate]` 开头，写明「已有 N 个 worker 在跑（上限 M，取自 <文件路径>）：等完成通知或降低并发」；退出码 2 即 deny、stderr 为理由【码】`core/src/hooks/configured-runner-callback.ts:128-130,196-213`。放行无输出。
@@ -376,11 +380,11 @@ maxTurns: 50
 
 - 挂载：Stop，不设 matcher，`timeout: 20`；逃逸口为台账行 cwd 下的 `.zcode/u-worktrees-deferred.txt`（定位规则见 §3.2）。
 - 输入：公共字段加 `stop_hook_active`，它是布尔，本回合首次 Stop 为 false【码】`core/src/runtime/methods/hooks.ts:88-115`；`turn-stop.ts:219`。
-- 判定顺序：(1) 解析失败或非 Stop 退出 0；(2) session_id 对照台账 childSessionId 防御（H0）；(3) 本会话台账不存在或没有 worktree 声明则退出 0；(4) 任一 worker 按「运行中判定」（H0）仍为运行中，或存在 120 秒内的 reserved 行，退出 0；(5) 越界声明归入「无法判断」并跳过；(6) 逐条分类；(7) 事后核对（只对未解决项）；(8) 无未处理项退出 0；(9) `stop_hook_active` 为真退出 0；(10) 其余输出 block。
+- 判定顺序：(1) 解析失败或非 Stop 退出 0；(2) session_id 对照台账 childSessionId 防御（H0）；(3) 本会话台账不存在或没有 worktree 声明则退出 0；(4) 任一 worker 按「运行中判定」（H0）仍为运行中，退出 0。只看运行中的 worker，不看 reserved 行（§1.4 S10）；(5) `stop_hook_active` 为真退出 0（实现把它放在分类之前：分类只读不写，结果与放在最后相同，只是省掉 git 调用）；(6) 越界声明归入「无法判断」并跳过；(7) 逐条分类；(8) 事后核对（只对未解决项）；(9) 无未处理项退出 0；(10) 其余输出 block。
 - 边界校验：声明来自模型写的任务书，按不可信输入处理。只处理满足全部条件的声明：dir 是绝对路径，解析后位于台账行 cwd 的 `.zcode/u-worktrees/` 之下，末段匹配 `wt-[a-z0-9]{6}`；branch 匹配 `ultracode/wt-[a-z0-9]{6}`；cwd 是已存在的目录。不满足的不执行任何 git，在 reason 里点名。
 - 分类（git 命令带 `-C`，仓库路径取台账行的 cwd）：目录不存在且台账已有该 dir 的 reconciled 行为已了结；路径在 deferred 文件为暂缓；`git merge-base --is-ancestor <branch> HEAD` 成立为已合并待清理；git 失败为无法判断；其余为未合并。对账按 dir 去重（同一 worktree 的 create / enter 记录只算一条）。
-- 事后核对（B26 加固）：声明了 worktree、`metadata.json` 为 completed、但 `git worktree list --porcelain` 无该路径且目录不存在的 worker，标「疑似回退主目录」，提醒协调者检查主目录 `git status`；向用户报告并征询，用户同意销项（写入 deferred）或确认处理后，向台账追加 reconciled 行，之后不再重复点名。failed / stopped 的 worker 不点名。已正常合并并清理的 worktree 会被分类为已了结，不进事后核对。
-- 输出：`decision` 为 block 且 reason 非空才续跑【码】`core/src/hooks/output.ts:37-46`。reason 分三组（未合并、已合并待清理与疑似回退、无法判断），附处理方式；约 2000 字符内，条目多时只列前 10 条并写明其余条数。
+- 事后核对（B26 加固）：声明了 worktree、`git worktree list --porcelain` 无该路径且目录不存在、分支也不存在的 worker，先查主目录 `HEAD` 的 reflog（`git reflog HEAD --date=unix --format=%gs|%gd`）有无该 worktree 首次声明之后的合并记录——无冲突的合并记为 `merge <branch>: …`，冲突解决后用 `git commit` 或 `git merge --continue` 提交的记为 `commit (merge): Merge branch '<branch>'`（只认默认格式，可带 ` into <分支>` 后缀）：有则视为已合并，追加 reconciled 行（reason: merged，只记一次）并归为已了结——按 §3.6 在同一回合内 `git merge` 后立刻 `git worktree remove` 与 `git branch -d` 时，分支已不在，`merge-base` 无从判断，reflog 是唯一证据；没有则按 `metadata.json` 区分：completed 标「疑似回退主目录」，提醒协调者检查主目录 `git status`，向用户报告并征询，用户同意销项则写入 deferred。squash / cherry-pick 等不留 merge 记录的合并，以及冲突解决后改了提交信息的合并，识别不了，同样走 deferred。failed / stopped 的 worker 不点名。已正常合并并清理的 worktree 会被分类为已了结，不进事后核对。
+- 输出：`decision` 为 block 且 reason 非空才续跑【码】`core/src/hooks/output.ts:37-46`。reason 分四组（未合并、已合并待清理、疑似回退主目录、无法判断），与手册 §7 一一对应，附处理方式；末尾附台账文件路径——协调者的 Bash 环境没有 `ZCODE_PLUGIN_DATA`，非 `/ultracode` 入口时这是它唯一必然能拿到的台账位置。约 2000 字符内，条目多时只列前 10 条并写明其余条数，预算用尽后不再起新的分组标题。
 - 上限：引擎每回合最多 3 次续跑【码】`core/src/runtime/methods/hooks.ts:14,232-241`；脚本按第 (8) 步自收敛为每回合最多 1 次。
 - 失败语义：git 缺失或路径不可读则退出 0 留日志；单个 git 命令失败只影响该条。范围缺口：台账按会话分键，别的会话遗留的 worktree 不会被提醒。
 
@@ -466,7 +470,7 @@ maxTurns: 50
 | 闸门常开 | 无法感知会话是否开启编排，任何会话的 Agent 调用都按上限 8 计数 | 与 v1/v2 行为一致；上限可由项目文件或全局文件调整（项目覆盖全局）；拒绝理由指明上限取自哪个文件 |
 | 闸门对续接的盲区 | SendMessage 续接不经过 Agent 调用，台账无新行 | 若续接后 metadata.json 回到 running 则主判据天然覆盖（C-4）；否则记为已知缺口，超限方向是多跑而非少跑 |
 | 台账并发写与 Stop 的打扰面 | 多个 hook 进程同时追加同一 jsonl 可能交错；每个新回合结束都会对未处理的 worktree 拦一次 | 单行追加、丢弃损坏行；reconciled 行保证同类项只点名一次；可写 deferred |
-| worktree 在项目目录内 | `.zcode/u-worktrees/` 会出现在 git status；主会话的搜索可能扫到 worktree 副本；被忽略后 `git clean -fdx` 会把它连同未提交的改动一起删掉（已提交的工作在分支上不受影响） | 征得同意后写进项目 `.gitignore`（§1.4 S3）；C-10 实测搜索是否受影响，受影响则手册要求搜索时排除该目录；手册与 README 写明合并前不要在该仓库执行 `git clean -fdx` |
+| worktree 在项目目录内 | `.zcode/u-worktrees/` 会出现在 git status；主会话的搜索可能扫到 worktree 副本；被忽略后 `git clean -fdx` 会把它连同未提交的改动一起删掉（已提交的工作在分支上不受影响） | 征得同意后写进项目 `.gitignore`（§1.4 S3）；C-10 实测搜索是否受影响，受影响则手册要求搜索时排除该目录（手册已无条件写入这条规则，实测不受影响可以删）；手册与 README 写明合并前不要在该仓库执行 `git clean -fdx` |
 | 闸门依赖文件锁 | 等锁超过 2 秒则不计数就放行；挂死的闸门留下的锁 15 秒后被回收，这之前互斥可能短暂失效 | 两者都是异常路径；失效时按 H0 提示协调者（C-4、V-20） |
 | 依赖与权限 | 每个 worktree 需重装依赖；未提交与被忽略文件不带入；需确认模式下并行 worker 是否排队【待测，C-13】 | 派发前列出需复制文件与安装命令并说明成本；派发前提醒用户 |
 | 技能冲突 | superpowers 的 using-git-worktrees 要求创建被拒时退回当前目录 | worker 定义的任务书优先规则；C-16 验证 |
@@ -490,6 +494,6 @@ maxTurns: 50
 | D5 并发闸门 | 引擎提供子代理并发上限配置。缺省 8、全局缺省层与 120 秒 reserved 超时在 C-4、C-6、V-20 后按实测回调 |
 | D5 台账 | 引擎新增子代理结束类 hook 事件，或完成通知带上 worktree 信息。届时启动与完成成对记账，闸门与对账改读台账 |
 | D5 收尾对账 | 引擎内置 worktree 的创建、合并与泄漏回收。每回合至多拦一次的行为在 C-5 后复核是否过频 |
-| §1.4 S1–S9 | S1：调研 worker 误改文件或确需按角色配模型时再拆只读类型。S2、S3：C-10 后定——路径不可写或搜索受扰则改位置。S4：C-6 后定，插件数据目录不可写则台账回落到 `<工作目录>/.zcode/`。S5 不设移除条件。S6：多个项目同时编排导致机器过载时，评估加跨会话总上限。S7：实测同批派发并不并发，或宿主提供子代理并发上限配置时，去掉锁。S8：宿主在进程退出时改写 metadata.json 的终态，或提供子代理结束类事件时，去掉纪元 hook。S9 不设移除条件 |
+| §1.4 S1–S11 | S1：调研 worker 误改文件或确需按角色配模型时再拆只读类型。S2、S3：C-10 后定——路径不可写或搜索受扰则改位置。S4：C-6 后定，插件数据目录不可写则台账回落到 `<工作目录>/.zcode/`。S5 不设移除条件。S6：多个项目同时编排导致机器过载时，评估加跨会话总上限。S7：实测同批派发并不并发，或宿主提供子代理并发上限配置时，去掉锁。S8：宿主在进程退出时改写 metadata.json 的终态，或提供子代理结束类事件时，去掉纪元 hook。S9、S11 不设移除条件。S10：宿主开始在被拒的派发上补跑失败事件，或闸门不再写 reserved 行时重评 |
 | A5 scratch 约定；C4 报价阈值 12 | 引擎提供工作区外的免确认共享目录；V-25 后按主会话上下文实际占用回调 |
 | D4 删除 dwf 路径 | 不设移除条件。仅在用户重新裁决时新开编号的设计文档重开，不改本文 |

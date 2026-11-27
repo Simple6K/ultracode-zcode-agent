@@ -2,6 +2,7 @@
 
 > 产出日期：2026-11-07。
 > **supersedes**：`docs/设计方案-ultracode-Agent引擎版.md`（v1.x，Agent 提示词编排路线）。
+> **superseded by [0003-ultracode-coordinator版设计方案-v3.md](0003-ultracode-coordinator版设计方案-v3.md)**（v3.0，2026-11-25）：dwf 路径已彻底删除，本文只作 v2.0 的历史记录保留，不再执行。本文所取代的 [设计方案-ultracode-Agent引擎版.md](../设计方案-ultracode-Agent引擎版.md)（v1.x）同样由 0003 取代；v2.0 的验收记录见 [0002](0002-桌面实测与验收协议-v2.md)，其继任协议为 [0004](0004-桌面实测与验收协议-v3.md)。
 > 事实来源标注沿用旧文档约定：**【码】**= ZCode 源码一手证据（`/Users/lzk/Desktop/个人学习/zcode改造/ZCode`）；**【测】**= 本机官方客户端实测（ZCode.app 3.17.2）；**【ccb】**= claude-code 仓库证据（`/Users/lzk/Desktop/claude-code`）。
 > 本方案的全部架构决策均经用户 2026-11-07 当面裁决（见 §1.3 决策记录）。
 
