@@ -3,7 +3,8 @@ import { readFile, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { countOutstandingReserved, latestLaunched } from "./ledger.mjs";
 
-const STATUS = new Set(["running", "completed", "failed", "stopped"]);
+// parked（ZCode 4.1.2 起）：worker 在等自己启动的后台任务，不占并发名额（用户裁决）；它回到 running 时才重新计入。
+const STATUS = new Set(["running", "parked", "completed", "failed", "stopped"]);
 
 /** 纪元文件内容是 ISO 时间；不存在或无法解析返回 null（没有纪元就不判死）。 */
 export async function readEpoch(epochPath) {
@@ -19,7 +20,7 @@ export async function readEpoch(epochPath) {
 }
 
 /**
- * 返回 running / completed / failed / stopped / missing / unknown / dead。
+ * 返回 running / parked / completed / failed / stopped / missing / unknown / dead。
  * 宿主直接覆盖写 metadata.json、没有原子性，所以读到半截内容按 unknown 而不是报错。
  */
 export async function readWorkerState(outputFile, epochMs) {

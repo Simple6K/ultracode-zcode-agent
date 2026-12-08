@@ -1,6 +1,6 @@
 # ultracode-zcode-agent
 
-把 claude-code 的 `/ultracode`（多代理编排模式）移植到 **ZCode 桌面端**（v4.0.0 起）。v3.0 是 **coordinator 版**：主会话做协调者，派发后台 Agent 子代理 worker，读完成通知、综合、合并。无脚本、无编译、无确认窗；零宿主改动，不含自研服务进程。
+把 claude-code 的 `/ultracode`（多代理编排模式）移植到 **ZCode 桌面端**（v4.0.0 起；已在 4.0.0、4.1.2、4.2.0 上验证）。v3.0 是 **coordinator 版**：主会话做协调者，派发后台 Agent 子代理 worker，读完成通知、综合、合并。无脚本、无编译、无确认窗；零宿主改动，不含自研服务进程。
 
 > 设计权威依据：[docs/design/0003-ultracode-coordinator版设计方案-v3.md](docs/design/0003-ultracode-coordinator版设计方案-v3.md)；验收协议：[docs/design/0004-桌面实测与验收协议-v3.md](docs/design/0004-桌面实测与验收协议-v3.md)。
 > v1.x 与 v2.0 的旧设计文档已标 superseded，只作历史记录保留（`docs/design/0001`、`0002` 与 `docs/设计方案-ultracode-Agent引擎版.md`）。旧版的工作流脚本路径在 v3.0 已彻底删除。
@@ -22,7 +22,7 @@
 
 | 脚本 | 事件 | 职责 |
 |---|---|---|
-| `hooks/agent-concurrency-gate.mjs` | PreToolUse（matcher `Agent`） | 并发闸门：持锁按台账与 worker 运行态计运行数，未超限写 reserved 行放行，超限退出 2 拒绝并自写 denied 行 |
+| `hooks/agent-concurrency-gate.mjs` | PreToolUse（matcher `Agent`） | 并发闸门：持锁按台账与 worker 运行态计运行数（驻留的 worker 不计），未超限写 reserved 行放行，超限退出 2 拒绝并自写 denied 行 |
 | `hooks/agent-ledger.mjs` | PostToolUse、PostToolUseFailure（matcher `Agent`） | 台账：按会话分键记 launched / best_effort / cancelled / launch_failed 行、被拒时兜底的 denied 行，及任务书里的 worktree 声明，只追加不改写 |
 | `hooks/stop-reconcile.mjs` | Stop（无 matcher） | 收尾对账：回合结束时对账未处理的 worktree，有则 block 一次并说明处理方式；看到分支已合并时追加 reconciled 行 |
 | `hooks/session-epoch.mjs` | SessionStart（无 matcher） | 会话纪元：会话启动或恢复时写纪元文件，早于纪元仍显示运行中的 worker 视为已死 |
@@ -62,17 +62,17 @@ zcode plugins install ultracode@simple6k-zcode-plugins
 
 ```bash
 zcode plugins validate .            # 开发期本地校验清单：应输出 Plugin manifest is valid
-zcode plugins list --json           # 已安装条目：version 3.0.0，hookDetails 5 条，diagnostics 为空（尤其无 plugin_hook_unsupported_event / plugin_manifest_invalid）
+zcode plugins list --json           # 已安装条目：version 3.0.1，hookDetails 5 条，diagnostics 为空（尤其无 plugin_hook_unsupported_event / plugin_manifest_invalid）
 zcode commands list --json          # 应看到 ultracode 且 skills 非空
 zcode skills list --json            # 应看到 ultracode:ultracode，描述含「协调者手册」
 ```
 
-桌面端再确认两件事：Agent 工具的类型目录里有 `ultracode:worker`；敲 `/ultracode` 后手册全文进入上下文。这两项与清单 loader 对五个 hook 条目的接受情况属验收协议的 C-7、C-8、C-17，尚未实测。
+桌面端再确认两件事：Agent 工具的类型目录里有 `ultracode:worker`；敲 `/ultracode` 后手册全文进入上下文。这两项与清单 loader 对五个 hook 条目的接受情况（验收协议的 C-7、C-8、C-17）已在桌面校准中通过。
 
 ## 使用
 
 - `/ultracode <任务>`（或消息含 ultracode、原话要求多代理编排）进入编排模式，本会话此后视为常驻授权；
-- 协调者先内联侦察、写任务书。写任务派发前先说明「改哪些文件、拆几个 worker、是否需要 worktree」，同意后再派；只读调研不必先问；
+- 明确的任务直接派，不逐次确认；并行写按规则各建 worktree。只有你点名要先讨论，或任务有歧义、缺关键信息时，协调者才先问；
 - worker 是后台 Agent 子代理 `ultracode:worker`，派发立即返回；完成通知逐条到达，每条到达即综合，不编造结果、不重复在跑 worker 的工作；
 - 同一时刻有两个以上写 worker 在跑才各自建 worktree（`<工作目录>/.zcode/u-worktrees/wt-<id>`，各自分支提交）；主会话合并前逐个 diff 交用户裁决。单个写 worker 或按文件集串行时不建；
 - 中途可停可改：SendMessage 续接或纠偏，TaskStop 停止；用户自己停掉的 worker 不自行重派；
@@ -80,16 +80,19 @@ zcode skills list --json            # 应看到 ultracode:ultracode，描述含�
 
 ## 验收状态
 
-- **v3.0 尚未做桌面验收，待按 0004 执行**（C 系列桌面校准 18 项先于 V 系列 32 项）。
+- **C 系列桌面校准已完成**（2026-12-01 至 12-08，宿主 4.0.0 / 4.1.2 / 4.2.0）：13 项通过，4 项部分通过（C-6、C-9、C-10、C-18），C-15 未测，结果见 0004「C 系列结果」。
+- **V 系列功能验收（32 项）尚未做。**
 - 历史版本：v1.x 与 v2.0 的桌面验收记录见各自的 superseded 文档，不代表 v3.0 的行为。
 
 ## 已知边界
 
 - **隔离是纪律级**：worker 会话内没有插件 hook，创建 worktree 后是否真在该目录工作、失败后是否退回主目录，引擎不强制；靠 worker 定义、任务书声明块与 Stop 事后核对兜底；
 - **手册随压缩流失**：手册是工具结果而非系统提示词，编排中途看不到手册时需重新加载 `ultracode:ultracode`；
-- **worker 回合上限未证实**：`maxTurns` 是否生效待校准（0004 C-2），被截断时拆小任务并续接；
+- **worker 回合上限部分证实**：`maxTurns` 声明 50，实测 6 次工具调用未被截断；50 本身是否生效未测，被截断时拆小任务并续接；
+- **主会话没有 TaskOutput**：ZCode 4.1.2 起不再提供，手册改为只读运行态文件的状态；
+- **纪元 hook 的适用面很窄**：应用被强制退出时宿主自己会把 worker 收尾为已停止；只有后台进程本身被杀（断电、强杀）才靠纪元判死，这条路径只有自动化测试覆盖；
 - **闸门常开**：插件拿不到「本会话已开启编排」的信号，任何会话的 Agent 调用都按上限计数；多个会话各自计数，无跨会话总上限；
-- **worktree 在项目目录内**：`.zcode/u-worktrees/` 会出现在 git status，首次建之前征得同意后写进 `.gitignore`；每个 worktree 需重装依赖；合并前不要在该仓库执行 `git clean -fdx`；
+- **worktree 在项目目录内**：`.zcode/u-worktrees/` 会出现在 git status，首次建时协调者会在派发说明里声明把该路径写进 `.gitignore`；每个 worktree 需重装依赖；合并前不要在该仓库执行 `git clean -fdx`；
 - **续接不自动回 worktree**：续接消息开头须重申 enter 声明块；
 - **无确定性恢复**：没有 journal，改方案后已完成的 worker 工作不能零成本沿用，台账只是事后审计来源；
 - **能力降级**：无进度面板、无 token budget、worker 不能嵌套派子代理；完整降级清单见设计文档 §2 与 §6.1。

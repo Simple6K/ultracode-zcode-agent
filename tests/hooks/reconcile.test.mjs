@@ -66,6 +66,15 @@ test("有运行中的 worker 时退出 0；崩溃后的死 worker 不阻止对�
   assert.ok(blocked.json.reason.includes(branch));
 });
 
+// ZCode 4.1.2 起：worker 在等后台任务时状态为 parked。用户裁决它不占并发名额，同样不阻止收尾对账。
+test("驻留（parked）的 worker 不阻止对账", (t) => {
+  const { s, dir } = unmergedScenario(t);
+  writeMetadata(s, "a1", "parked");
+  const blocked = reconcile(s);
+  assert.equal(blocked.json.decision, "block");
+  assert.ok(blocked.json.reason.includes(dir));
+});
+
 // 回归（用户裁决）：派发被权限弹窗拒绝时宿主不触发 PostToolUseFailure，reserved 行会留成孤儿，
 // 对账不能因为它而在 120 秒内每次都静默跳过。
 test("有 reserved 行时不阻止对账，无论新旧", (t) => {

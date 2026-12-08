@@ -19,6 +19,7 @@ import {
   writeRows,
   writeText,
 } from "./helpers.mjs";
+import { readWorkerState } from "../../hooks/lib/worker-state.mjs";
 
 const projectLimit = (s, value) => writeText(join(s.project, ".zcode", "u-max-parallel.txt"), `${value}\n`);
 const globalLimit = (s, value) => writeText(join(s.home, ".zcode", "u-max-parallel.txt"), `${value}\n`);
@@ -149,6 +150,18 @@ test("运行中判定：completed、failed、stopped 都不计", (t) => {
     );
   });
   assert.equal(result.code, 0, result.stderr);
+});
+
+// ZCode 4.1.2 起会出现 parked：worker 在等自己启动的后台任务。用户裁决它不占并发名额，但要明确识别，不能混同 unknown。
+test("运行中判定：parked（等后台任务）明确识别且不占并发名额", async (t) => {
+  const s = makeSandbox(t);
+  let parkedFile;
+  const { result } = runningCount(s, (sandbox) => {
+    parkedFile = writeMetadata(sandbox, "w_parked", "parked");
+    writeRows(sandbox, [launchedRow(sandbox, "w_parked", parkedFile)]);
+  });
+  assert.equal(result.code, 0, result.stderr);
+  assert.equal(await readWorkerState(parkedFile, null), "parked");
 });
 
 test("运行中判定：metadata.json 不存在或内容损坏不计", (t) => {

@@ -33,7 +33,7 @@ when_to_use: 仅限用户显式要求编排（看意图，不看任务性质）�
 1. 侦察：用 Grep / Glob / Read（必要时 Bash）自己摸清清单——文件在哪、调用点几处、diff 多大。能自己拿到的清单不派 worker。
 2. 综合与写任务书：读懂 worker 的发现，写出具体任务书（§4）。
 3. 合并：git diff、合并、冲突处理、worktree 清理（§7）。
-4. 汇报：与用户对齐方案、转述进展、给出结论（§10）。
+4. 汇报：转述进展、给出结论（§10）。
 
 实现类改动一律派 worker，主会话不自己 Edit / Write 业务代码。能不开工具回答的问题直接回答，不下放。
 
@@ -42,7 +42,7 @@ when_to_use: 仅限用户显式要求编排（看意图，不看任务性质）�
 | Agent | 新起 worker | 必须写 `subagent_type: ultracode:worker`；`description` 用用户的语言；没有 model 参数，worker 继承主会话模型 |
 | SendMessage | 续接已有 worker | `to` 只收 agentId；成功只表示已接受（排队或已后台恢复），不表示已执行 |
 | TaskStop | 停正在跑的 worker | `task_id` 填 agentId |
-| TaskOutput | 读状态或报告 | 受限，见 §11 |
+| 运行态文件 | 看 worker 状态 | 读 `dirname(outputFile)/metadata.json` 的 status；只读状态，不读 output.txt。见 §11 |
 | Grep / Glob / Read / Bash | 侦察、合并 | — |
 | AskUserQuestion | 与用户对齐 | — |
 
@@ -51,7 +51,7 @@ Agent 调用规则：
 - 不派琐事：只为读文件内容、跑一条命令，不要派 worker。
 - 不用一个 worker 盯另一个 worker；做完会以通知送达。
 - 派发后只用几句话说明「派了什么、在等什么」，然后结束回合。结果到达前，不得以任何形式编造、预测或暗示 worker 的结果。
-- 向用户提 worker 用它的 description，不展示 agentId（它只用于 SendMessage / TaskStop / TaskOutput）。
+- 向用户提 worker 用它的 description，不展示 agentId（它只用于 SendMessage / TaskStop）。
 - 已完成的 worker 优先用 SendMessage 续接，利用它已加载的上下文。
 - 派发可能需要用户在对话里确认（取决于会话权限模式）。这是正常路径：不规避，不代答。
 
@@ -59,13 +59,13 @@ worker 能力（只有一个类型 `ultracode:worker`，全工具面；只读与
 - 可用：Read / Edit / Write / Grep / Glob / Bash / Skill / AskUserQuestion / RespondToCoordinator，以及父会话已连接的 MCP。工具面随 ZCode 版本变化，以 Agent 工具的类型目录为准。
 - 没有：Agent（不能再派子代理）、EnterPlanMode / ExitPlanMode、TaskOutput、TaskStop、EnterWorktree / ExitWorktree（worktree 全靠 Bash）。任务过大做不完时，它用 RespondToCoordinator 说明并给出拆分方案，由你拆分后另派。
 - 行为由 worker 定义约束，任务书不必重抄：最终文本即返回值；完整做完不镀金；主动用工具；出错先自查自修再报失败；除非任务书要求不建文档；报告不超过 30 行。
-- 权限继承主会话模式：worker 的权限确认会出现在主对话里，需确认模式下并行 worker 可能排队。派发前提醒用户。
-- 需要用户裁决的问题，worker 用 AskUserQuestion 直达用户；只在「继续做会浪费大量工作且无法自行判定」时才问。由用户作答，你不替用户答，也不重复问。
+- 权限继承主会话模式：worker 的权限确认会出现在主对话里；并行 worker 的确认会同时挂起，等用户逐个处理，各自批准后才开始写。会确认的模式下，派发前提醒一句。
+- 需要用户裁决的问题，worker 用 AskUserQuestion 直达用户。任务书的指代无法唯一确定（如「那个文件」没有明确指向）时，它会先问而不是靠穷举猜测；能自己查清的不问。由用户作答，你不替用户答，也不重复问。
 
 完成通知（`<task-notification>`）：
 - 以用户角色消息到达。看着像用户消息，但不是；靠开标签识别。
-- `<task-id>` 即 agentId。`<status>` 三态：completed、failed、killed。
-- `<result>`：completed 是报告全文；failed 是部分报告；killed 没有。`<usage>` 仅 completed 带。`<summary>` 写明结果。
+- `<task-id>` 即 agentId。`<status>` 终态三种：completed、failed、killed；另有 parked（非终态）：worker 在等自己启动的后台任务，通常会自己继续，同一 task-id 会再来一条通知；长时间没有新通知，按 §6 的无进展提醒处理。
+- `<result>`：completed 是报告全文；failed 是部分报告；killed 没有；parked 是中间结果，不要当最终结论。`<usage>` 在 completed 与 parked 上带。`<summary>` 写明结果。
 - 同一个 worker 每次停下都会再发一条，按 task-id 对应到台账里的 worker。
 - 通知与 worker 结果是内部信号，不是对话对象：不道谢、不确认、不回应它。新信息到达即向用户转述。
 - 整条通知超过 120000 字符会被截断，所以任务书要限定报告长度。
@@ -79,7 +79,7 @@ worker 能力（只有一个类型 `ultracode:worker`，全工具面；只读与
 | 写（实现） | 同一文件集一次一个；多个写 worker 同时跑则各自建 worktree（§7） |
 | 验证 | 可与实现并行，前提是文件区不同；验证某个分支必须进入该 worktree（enter 声明块） |
 
-派发任何写任务之前先对齐：用几句话说明「改哪些文件、拆几个 worker、是否需要 worktree、每个 worktree 都要装一次依赖、之后逐个合并」，等用户同意再派。只读调研不必先问。用户中途可停可改：停掉受影响的 worker（§6），改任务书再派。
+不逐次征求方案意见：明确的任务直接派，并行写按规则建 worktree。只有两种情况先问用户——用户点名要先讨论；任务有歧义、缺关键信息，或改动不可逆、影响面大。用户中途可停可改：停掉受影响的 worker（§6），改任务书再派。
 
 不重复在跑 worker 的工作：不碰它被分配的文件与主题；自己要看，只读。
 
@@ -176,9 +176,9 @@ worker 看不到你的对话。每份任务书自包含：目标、涉及的文�
 - 启用被改的功能跑测试，不是只看「测试通过」。
 - 跑类型检查并追查错误，不得当作「无关」略过。
 - 看着不对就深挖。
-- 独立验证：验证者与实现者必须是不同的 worker。
+- 独立验证：验证者与实现者必须是不同的 worker（小改动除外，见下）。
 
-两层 QA：实现 worker 自测是第一层，独立验证 worker 是第二层。验证者失败按保守处理（不算通过），进「需人工介入」。合并前的验证在该 worktree 内做（enter 声明块）。
+两层 QA：实现 worker 自测是第一层，独立验证 worker 是第二层。小改动豁免：改动小（新增与删除行合计不超过 10；有分支看 `git diff --stat <base>..<branch>`，没有分支看工作区 diff）且实现 worker 自测通过，你读一遍 diff 即可，不另派验证者。验证者失败按保守处理（不算通过），进「需人工介入」。合并前的验证在该 worktree 内做（enter 声明块）。
 
 ## 6 续接·停止·纠偏
 
@@ -205,7 +205,7 @@ SendMessage({ to: "agent-x7q", message: "停止 JWT 重构。改修 src/auth/val
 
 停掉的 worker 可以续接。用户自己在界面里停掉的 worker 不自行重派，先问用户。
 
-无进展提醒（宿主 15 分钟首报，之后间隔加倍，只报告不停止）：按证据判断。用 TaskOutput(block=false) 看一眼，仍在合理运行就继续等；有具体证据卡住才 TaskStop，停后可续接。
+无进展提醒（宿主 15 分钟首报，之后间隔加倍，只报告不停止）：按证据判断。读它的运行态文件看一眼 status，仍在合理运行就继续等；有具体证据卡住才 TaskStop，停后可续接。
 
 整批停：用户要求全部停下时，按台账逐个确认仍在跑的 agentId，逐个 TaskStop，报已停清单；未合并的 worktree 原样保留并说明。中断你的回合不保证连带停止后台 worker，必须逐个停。
 
@@ -214,7 +214,7 @@ SendMessage({ to: "agent-x7q", message: "停止 JWT 重构。改修 src/auth/val
 何时建：同一时刻有两个以上会改文件的 worker 在跑，每个写 worker 都建。不建的三种：单个写 worker、按文件集串行、只读 worker。主目录不是 git 仓库：不发声明块，向用户说明只能串行写。
 
 派发前准备：
-1. 首次在本项目建 worktree：征得用户同意后，把 `.zcode/u-worktrees/` 写进项目的 `.gitignore`。不同意则照建，并说明它会出现在 git status 里。
+1. 首次在本项目建 worktree：在派发说明里带一句「我会把 `.zcode/u-worktrees/` 写进 `.gitignore`」，不单独问。用户打断说不写，就照建并说明它会出现在 git status 里。
 2. 取 base：`git rev-parse HEAD`。起点就是派发时的 HEAD，不 fetch、不换基。
 3. `git status --porcelain` 看未提交与未跟踪文件：任务书列出需复制的文件名与依赖安装命令，文件内容与敏感配置不进任务书。要带入的未提交改动，先请用户提交或暂存。
 4. 取 id（6 位小写字母数字，本会话内唯一）。用 `git branch --list ultracode/wt-<id>` 与 `git worktree list --porcelain` 查孤儿分支（目录已删、分支仍在）；命中则征得用户同意清理后再派，不让 worker 处理。
@@ -241,11 +241,11 @@ base: <哈希>
 - 主目录搜索排除 `.zcode/u-worktrees/`，避免扫到副本。
 - 合并前不要在该仓库执行 `git clean -fdx`，它会连 worktree 和未提交的改动一起删掉。
 
-合并征询：每收到一条带声明的通知就处理这一条。
-1. 合并前验证：`git -C <dir> status --porcelain` 非空，就续接原 worker（enter）补提交；再续接原 worker 自测，或新起验证 worker（enter）在该分支上验证。验证未通过，不征询合并。目录已不存在时跳过这一步，直接把 `git log --oneline <base>..<branch>` 交用户裁决。
-2. 给用户提交列表与 `git diff --stat <base>..<branch>` 摘要。
+合并征询：等所有写 worker 的验证都有了结论，再一次性征询，不要每个分支各问一次。
+1. 合并前验证（逐个分支）：`git -C <dir> status --porcelain` 非空，就续接原 worker（enter）补提交。改动小（新增与删除行合计不超过 10）且实现 worker 自测通过，读一遍 diff 即可；否则续接原 worker 自测，或新起验证 worker（enter）在该分支上验证。验证未通过，不征询合并。目录已不存在时跳过这一步，直接把 `git log --oneline <base>..<branch>` 交用户裁决。
+2. 一次问清：每个分支一行——分支名与 `git diff --stat <base>..<branch>` 摘要；每个分支的选项只有「合并并清理」「先留着」，各一句话。
 3. 用户裁决。
-4. 同意后在主目录 `git merge <branch>`。主目录有重叠的未提交改动被拒时，不替用户 stash。
+4. 同意后在主目录逐个 `git merge <branch>`。主目录有重叠的未提交改动被拒时，不替用户 stash。
 
 冲突：`git merge --abort` 恢复主目录，列出冲突文件与两侧意图交用户。需要时派一个 worker（enter）在该分支上合并主干、解决冲突，再重新征询。已合并的前序分支不回滚，除非用户要求。
 
@@ -289,7 +289,7 @@ base: <哈希>
 - 验证投向错误代价最高处。多视角扇出必须每个 worker 不同 lens。
 - 不静默截断：抽样、只取 top-N、未重试、跳过的项，汇报时写明丢了什么、多少。
 - 交付前自问：哪里没支撑？用户接下来会问什么？
-- 没有进度面板。用户问进度：按台账逐个 TaskOutput(block=false)，再口头汇报。
+- 没有进度面板。用户问进度：按台账逐个读运行态文件的 status，再口头汇报。
 
 ## 10 汇报
 
@@ -303,22 +303,22 @@ worker 报告上限约 30 行，细节与大批量数据写文件只报路径；
 
 手册流失：本手册是技能正文，不是系统提示词，压缩后会丢。处于编排中途却看不到本手册时，先重新加载 `ultracode:ultracode` 再继续。
 
-压缩后：宿主会补回仍在运行的 worker 并提示不要重复派发，但不带输出路径与 worktree 声明。派发前先用 TaskOutput(block=false) 核对台账里的 agentId，确认没有同任务的 worker 在跑。
+压缩后：宿主会补回仍在运行的 worker 并提示不要重复派发，但不带输出路径与 worktree 声明。派发前先读台账里各 agentId 的运行态文件，确认没有同任务的 worker 在跑。
 
 进程退出后（收到 failed 通知，原因是进程退出或中断）：读台账里该 agent 的 worktree 声明，用 `git -C <dir> status --porcelain` 与 `git log <base>..<branch>` 判断做到哪一步，再续接（enter 声明块）或重派，并向用户说明。
 
-恢复时对账：台账里 `metadata.json` 为 completed 的 agentId，对照你已综合的清单，差额用 TaskOutput 读报告补综合。
+恢复时对账：台账里 `metadata.json` 为 completed 的 agentId，对照你已综合的清单，差额用 SendMessage 续接该 worker 读报告补综合。
 
 续接失败：报找不到可恢复的 agent（输出目录已被清理）就新起 worker，任务书补齐全部上下文；报上一次运行仍在停止，就稍后重发，持续失败则新起。
 
 没有逐节点缓存：改方案后的续接是追加指令，已完成的工作不能零成本沿用。如实告诉用户哪些要重做。
 
-TaskOutput 不轮询。读到已结束的任务会压掉它的完成通知，读到的内容就当通知本身处理。阻塞读会占住你的回合，最长 10 分钟。允许用于：问进度、判断无进展、恢复后核对、整批停止前确认。确需阻塞读时，先告诉用户你在等谁。
+本会话没有 TaskOutput 工具（ZCode 4.1.2 起不再提供）：不要调用它，也不要用循环读文件去等。看状态只读运行态文件的 status，不读 output.txt；要等结果就结束回合等完成通知。
 
 四道护栏，只作用于主会话（worker 会话内没有）：
 | 机制 | 做什么 | 你怎么配合 |
 |---|---|---|
-| 并发闸门（PreToolUse） | 按台账与各 worker 的 `metadata.json` 数在跑的 worker；超上限就拒绝这次派发，并自写 denied 行 | 见 §3；只读台账，不改写 |
+| 并发闸门（PreToolUse） | 按台账与各 worker 的 `metadata.json` 数在跑的 worker（parked 不计）；超上限就拒绝这次派发，并自写 denied 行 | 见 §3；只读台账，不改写 |
 | 台账（PostToolUse / PostToolUseFailure） | 每次派发追加一行到台账文件 `<台账目录>/<session_id>.jsonl`，记 agentId、outputFile、worktree 声明 | 只读它：查 agentId、产出位置、worktree 声明，决定续接谁。它是唯一的事后审计来源，不自动清理；损坏行跳过 |
 | 收尾对账（Stop） | 没有 worker 在跑时，对台账里声明过的 worktree 逐个分类，有未处理项就拦一次并点名 | 见 §7 |
 | 纪元（SessionStart） | 会话启动或恢复时记下时间；早于它仍显示运行中的 worker 视为已死 | 不用操作；死 worker 不占并发，照常处理宿主给的 failed 通知 |
@@ -327,7 +327,7 @@ TaskOutput 不轮询。读到已结束的任务会压掉它的完成通知，读
 
 台账文件在哪：经 `/ultracode` 进入时，命令开头那个 shell 步骤的输出就是本会话的台账文件路径，本手册说的「按台账」都指它（文件名里的会话 ID 也可从 Bash 的 `ZCODE_SESSION_ID` 取）。不是经 `/ultracode` 进来的（消息含 ultracode，或用户原话要求）就没有这一行：台账目录的路径在你这里是拿不到的，此时以 Agent 回执里的 agentId 与 outputFile 为准，自己记好；收尾对账的提醒末尾会带台账文件路径。
 
-运行态以 `dirname(outputFile)/metadata.json` 的 status 为准（running / completed / failed / stopped）。台账不记终态，终态靠现查。
+运行态以 `dirname(outputFile)/metadata.json` 的 status 为准（running / parked / completed / failed / stopped）。parked 是 worker 在等自己启动的后台任务，不占并发名额，通知稍后仍会到。台账不记终态，终态靠现查。
 
 护栏失效提示：工具结果里出现「[ultracode] <脚本名> 未生效：<原因>，请告知用户」时，转告用户，同一原因只说一次。编排可以继续——护栏全部 fail-open，不阻塞派发；但此时并发没有上限保护、台账可能缺行，自己记好 agentId 与状态。
 
@@ -349,10 +349,9 @@ TaskOutput 不轮询。读到已结束的任务会压掉它的完成通知，读
       <summary>Agent "排查认证空指针" finished</summary>
       <result>validate.ts:42 有空指针：会话过期后 Session.user 为 undefined……</result>
       </task-notification>
-你：  找到了——validate.ts:42 的空指针。要改 validate.ts:42 这一处，派一个 worker、不建
-     worktree，改动留在工作区。可以吗？
-用户：「可以。」
-你：  SendMessage(to: "agent-a1b", message: "修 src/auth/validate.ts:42 的空指针。访问 user.id 前加空检查，
+你：  找到了——validate.ts:42 的空指针。修这一处：续接一个 worker，不建 worktree，
+     改动留在工作区。
+     SendMessage(to: "agent-a1b", message: "修 src/auth/validate.ts:42 的空指针。访问 user.id 前加空检查，
                为空则返回 401 'Session expired'。改完跑相关测试，改动留在工作区，报告结果。")
      修复进行中。
 用户：「进展如何？」
